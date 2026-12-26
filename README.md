@@ -1,148 +1,83 @@
-[index (1).html](https://github.com/user-attachments/files/36356831/index.1.html)
-[index (3).js](https://github.com/user-attachments/files/36356835/index.3.js)// Netlify Function: logoyu Trust Wallet "assets" yoluna GitHub'a yayınlar:
-//   blockchains/smartchain/assets/<ChecksumAdres>/logo.png   (256×256 PNG)
-//   blockchains/smartchain/assets/<ChecksumAdres>/info.json  (zincirdeki adlandırma ve resmi linklerden üretilir)
-//   tokenlist.json                                           (Uniswap Token Lists biçimi; tokenlist.js bunu okur)
-// Sonuç: https://raw.githubusercontent.com/<REPO>/HEAD/blockchains/smartchain/assets/<Adres>/logo.png  (kalıcı, hızlı, ağ geçidi gerektirmez)
-//
-// Ortam değişkenleri (Netlify → Site configuration → Environment variables):
-//   GITHUB_TOKEN  zorunlu · yalnızca ASSETS_REPO deposuna "Contents: Read and write" izinli (fine-grained) kişisel erişim anahtarı
-//   ASSETS_REPO   isteğe bağlı · varsayılan risasi-hup/assets  (tokenlist.js ile aynı)
-//
-// İzin: cüzdan imzası geçerli VE (kayıt sözleşmesi sahibi | bu token için ödeme yapmış cüzdan | bedelsiz kullanıcı).
-// Başkasının kaydettiği tokenın logosu, sahibi olmayan biri tarafından değiştirilemez.
+// Röle: imzayı + zincirdeki yetkiyi doğrular, logo / info.json / tokenlist.json dosyalarını GitHub'a yazar.
+// Ortam değişkenleri: GITHUB_TOKEN (zorunlu, repo içeriği yazma izni), ASSETS_REPO (varsayılan risasi-hup/asset),
+// ASSETS_BRANCH (boş = varsayılan dal), REGISTRY, BSC_RPC. package.json içine "ethers": "^6.13.0" ekleyin.
 const { ethers } = require('ethers');
-const crypto = require('crypto');
-const REG = '0xF961EabC452152d3739AD40711c18c301d9bCf7f';
-const ABI = [
-  'function owner() view returns (address)',
-  'function freeUser(address) view returns (bool)',
-  'function paidService(address,address) view returns (bool)',
-  'function getTokenService(address) view returns (tuple(bool registered,bool active,bool logoCancelled,string logoURI,string metadataURI,string websiteURI,string socialURI,string documentationURI,uint256 updatedAt,address registeredBy))'
-];
-const TABI = ['function name() view returns (string)', 'function symbol() view returns (string)', 'function decimals() view returns (uint8)'];
-const REPO = process.env.ASSETS_REPO || 'risasi-hup/assets';
-const J = (c, o) => ({ statusCode: c, headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) });
-const ZERO = '0x0000000000000000000000000000000000000000';
-const https = (u) => { try { return new URL(u).protocol === 'https:' ? String(u) : ''; } catch (_) { return ''; } };
+const REPO = process.env.ASSETS_REPO || 'risasi-hup/asset';
+const BRANCH = process.env.ASSETS_BRANCH || '';
+const REG = process.env.REGISTRY || '0xF961EabC452152d3739AD40711c18c301d9bCf7f';
+const RPC = process.env.BSC_RPC || 'https://bsc-dataseed.binance.org';
+const GH = 'https://api.github.com/repos/' + REPO + '/contents/';
+const ref = BRANCH ? '?ref=' + BRANCH : '';
+const H = () => ({ Authorization: 'Bearer ' + process.env.GITHUB_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'rsm-assets', 'X-GitHub-Api-Version': '2022-11-28' });
+const out = (c, o) => ({ statusCode: c, headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) });
+const b64 = s => Buffer.from(s).toString('base64');
 
-function checkPng(buf) {
-  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(sig)) throw Error('Dosya geçerli bir PNG değil');
-  if (buf.length > 300 * 1024) throw Error('PNG çok büyük (en çok 300 KB)');
-  const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20);
-  if (w !== 256 || h !== 256) throw Error('Trust Wallet yolu için logo tam 256×256 px olmalı (' + w + '×' + h + ' geldi)');
+async function put(path, content64, msg, tries = 3) {
+  const g = await fetch(GH + path + ref, { headers: H() });
+  let sha;
+  if (g.ok) { const j = await g.json(); if ((j.content || '').replace(/\n/g, '') === content64) return false; sha = j.sha; }
+  else if (g.status !== 404) throw new Error('GitHub okuma hatası ' + g.status);
+  const p = await fetch(GH + path, { method: 'PUT', headers: H(), body: JSON.stringify({ message: msg, content: content64, sha, ...(BRANCH ? { branch: BRANCH } : {}) }) });
+  if (p.status === 409 && tries > 1) return put(path, content64, msg, tries - 1);
+  if (!p.ok) throw new Error('GitHub yazma hatası ' + p.status + ' ' + (await p.text()).slice(0, 160));
+  return true;
 }
+const kind = u => { try { const h = new URL(u).hostname; return /x\.com|twitter/.test(h) ? 'twitter' : /t\.me|telegram/.test(h) ? 'telegram' : /github/.test(h) ? 'github' : /discord/.test(h) ? 'discord' : /medium/.test(h) ? 'medium' : 'blog'; } catch { return 'blog'; } };
 
-function linkName(u) {
-  const h = (() => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (_) { return ''; } })();
-  if (/(^|\.)(x|twitter)\.com$/.test(h)) return 'twitter';
-  if (/(^|\.)(t|telegram)\.me$/.test(h) || h === 'telegram.org') return 'telegram';
-  if (h.endsWith('medium.com')) return 'medium';
-  if (h.endsWith('discord.gg') || h.endsWith('discord.com')) return 'discord';
-  if (h.endsWith('github.com')) return 'github';
-  if (h.endsWith('reddit.com')) return 'reddit';
-  if (h.endsWith('youtube.com')) return 'youtube';
-  if (h.endsWith('facebook.com')) return 'facebook';
-  return 'blog';
-}
-
-exports.handler = async (e) => {
+exports.handler = async ev => {
+  // Teşhis: tarayıcıda /.netlify/functions/assets adresini açın
+  if (ev.httpMethod === 'GET') {
+    const x = process.env.GITHUB_TOKEN ? await fetch('https://api.github.com/repos/' + REPO, { headers: H() }) : null;
+    return out(200, { servis: 'calisiyor', githubToken: !!x, depoYaniti: x && x.status, depo: REPO });
+  }
+  if (ev.httpMethod !== 'POST') return out(405, { error: 'POST gerekli' });
+  if (!process.env.GITHUB_TOKEN) return out(500, { error: 'GITHUB_TOKEN tanımlı değil (Netlify → Site settings → Environment variables).' });
   try {
-    if (e.httpMethod !== 'POST') return J(405, { error: 'POST gerekli' });
-    const GT = process.env.GITHUB_TOKEN;
-    if (!GT) return J(500, { error: 'Sunucuda GITHUB_TOKEN tanımlı değil (Netlify → Environment variables).' });
-    if (!/^[\w.-]+\/[\w.-]+$/.test(REPO)) return J(500, { error: 'ASSETS_REPO "kullanici/depo" biçiminde olmalı' });
-    const b = JSON.parse(e.body || '{}');
+    const b = JSON.parse(ev.body || '{}');
+    if (!ethers.isAddress(b.token)) return out(400, { error: 'Geçersiz token adresi' });
+    // İmza tokene ve logoya bağlıdır: başka token ya da başka görsel için kullanılamaz
+    const [tag, ts, forToken, hash] = String(b.msg || '').split('|');
+    if (tag !== 'RSM-ASSETS' || !(Math.abs(Date.now() - Number(ts)) <= 10 * 60 * 1000)) return out(401, { error: 'İmza süresi doldu ya da sayfa eski; yenileyip tekrar deneyin.' });
+    const signer = ethers.verifyMessage(b.msg, b.sig), token = ethers.getAddress(b.token);
+    const png = Buffer.from(b.logo || '', 'base64');
+    if (png.length < 100 || png.length > 600000 || png.readUInt32BE(0) !== 0x89504e47) return out(400, { error: 'Logo geçerli bir PNG olmalı.' });
 
-    const m = /^RSM-ASSETS (\d+)$/.exec(b.msg || '');
-    if (!m || Math.abs(Date.now() - Number(m[1])) > 10 * 60 * 1000) throw Error('İmza süresi dolmuş, tekrar deneyin');
-    const who = ethers.verifyMessage(b.msg, b.sig);
-    if (!ethers.isAddress(b.token)) throw Error('Geçersiz token adresi');
-    const tk = ethers.getAddress(b.token);
+    if (forToken !== token || hash !== ethers.sha256(png)) return out(401, { error: 'İmza bu token ve bu logo için atılmamış.' });
 
-    const p = new ethers.JsonRpcProvider('https://bsc-dataseed.binance.org', 56);
-    const reg = new ethers.Contract(REG, ABI, p);
-    const isOwner = (await reg.owner()).toLowerCase() === who.toLowerCase();
-    const sv = await reg.getTokenService(tk);
-    if (!isOwner) {
-      if (sv.logoCancelled) throw Error('Bu token için logo hizmeti iptal edilmiş');
-      const by = String(sv.registeredBy || ZERO).toLowerCase();
-      const mine = by === who.toLowerCase();
-      if (by !== ZERO && !mine) throw Error('Bu token başka bir cüzdan tarafından kaydedilmiş; yalnızca o cüzdan ya da yönetici yayınlayabilir.');
-      const ok = mine || (await reg.freeUser(who)) || (await reg.paidService(who, tk));
-      if (!ok) throw Error('Bu cüzdan için ödenmiş hizmet hakkı yok. Önce 1. adımda hizmet hakkı alın.');
-    }
+    const p = new ethers.JsonRpcProvider(RPC, 56, { staticNetwork: true });
+    const reg = new ethers.Contract(REG, ['function owner() view returns (address)', 'function getTokenService(address) view returns (tuple(bool registered,bool active,bool logoCancelled,string logoURI,string metadataURI,string websiteURI,string socialURI,string documentationURI,uint256 updatedAt,address registeredBy))'], p);
+    const tk = new ethers.Contract(token, ['function name() view returns (string)', 'function symbol() view returns (string)', 'function decimals() view returns (uint8)', 'function owner() view returns (address)', 'function getOwner() view returns (address)', 'function hasRole(bytes32,address) view returns (bool)'], p);
+    const [svc, name, symbol, dec] = await Promise.all([reg.getTokenService(token), tk.name(), tk.symbol(), tk.decimals()]);
+    // Sözleşme V4 ile aynı kural: yalnızca token sahibi; registry yöneticisi için istisna yok
+    let who = await tk.owner().catch(() => null);
+    if (!who || who === ethers.ZeroAddress) who = await tk.getOwner().catch(() => null);
+    const mine = who === signer || await tk.hasRole(ethers.ZeroHash, signer).catch(() => false);
+    if (!mine) return out(403, { error: 'Bu cüzdan token sahibi değil. Token sahibi: ' + (who || 'okunamadı') });
+    if (!svc.registered || !svc.active || svc.logoCancelled) return out(403, { error: !svc.registered ? 'Token zincirde kayıtlı değil.' : !svc.active ? 'Token kaydı pasif.' : 'Logo kaydı iptal edilmiş.' });
 
-    const png = Buffer.from(String(b.logo || ''), 'base64');
-    checkPng(png);
+    const dir = 'blockchains/smartchain/assets/' + token + '/';
+    const raw = 'https://raw.githubusercontent.com/' + REPO + '/HEAD/' + dir + 'logo.png';
+    const cdn = 'https://cdn.jsdelivr.net/gh/' + REPO + '/' + dir + 'logo.png';
+    const links = [[svc.socialURI], [svc.documentationURI, 'docs']].filter(x => /^https?:\/\//.test(x[0] || '')).map(x => ({ name: x[1] || kind(x[0]), url: x[0] }));
+    const info = { name, type: 'BEP20', symbol, decimals: Number(dec), website: /^https?:\/\//.test(svc.websiteURI || '') ? svc.websiteURI : '', description: name + ' (' + symbol + ') — BNB Smart Chain BEP20 token.', explorer: 'https://bscscan.com/token/' + token, status: 'active', id: token, links };
+    const changed = {};
+    // GitHub aynı dala paralel yazmada çakışma (409) verir: sırayla yaz
+    changed.logo = await put(dir + 'logo.png', png.toString('base64'), 'logo ' + symbol);
+    changed.info = await put(dir + 'info.json', b64(JSON.stringify(info, null, 2)), 'info ' + symbol);
 
-    const t = new ethers.Contract(tk, TABI, p);
-    const [name, symbol, dec] = await Promise.all([t.name(), t.symbol(), t.decimals()]);
-    const links = [];
-    const add = (u, n) => { const h = https(u); if (h) links.push({ name: n || linkName(h), url: h }); };
-    add(sv.socialURI); add(sv.documentationURI, 'docs');
-    const web = https(sv.websiteURI);
-    const desc = String(b.description || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 400) || (name + ' (' + symbol + ') BNB Smart Chain üzerinde BEP20 tokenıdır.');
-    const info = {
-      name, type: 'BEP20', symbol, decimals: Number(dec), website: web, description: desc,
-      explorer: 'https://bscscan.com/token/' + tk, status: 'active', id: tk
-    };
-    if (links.length) info.links = links;
-
-    const gh = (path, opt = {}) => fetch('https://api.github.com/repos/' + REPO + path, Object.assign({}, opt, {
-      headers: Object.assign({ authorization: 'Bearer ' + GT, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'rsm-assets', 'content-type': 'application/json' }, opt.headers || {})
-    }));
-    const rr = await gh('');
-    if (!rr.ok) throw Error('GitHub deposuna erişilemedi (' + REPO + ', ' + rr.status + '). GITHUB_TOKEN ve ASSETS_REPO değerlerini kontrol edin.');
-    const branch = (await rr.json()).default_branch || 'master';
-    const blobSha = (buf) => crypto.createHash('sha1').update(Buffer.concat([Buffer.from('blob ' + buf.length + '\0'), buf])).digest('hex');
-    const getFile = async (path) => {
-      const g = await gh('/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + encodeURIComponent(branch));
-      if (g.status === 404) return null;
-      if (!g.ok) throw Error('GitHub okuma hatası (' + g.status + ')');
-      return g.json();
-    };
-    const putFile = async (path, buf, msg) => {
-      for (let i = 0; i < 2; i++) {
-        const cur = await getFile(path);
-        if (cur && cur.sha === blobSha(buf)) return false;
-        const r = await gh('/contents/' + path.split('/').map(encodeURIComponent).join('/'), {
-          method: 'PUT', body: JSON.stringify({ message: msg, content: buf.toString('base64'), branch, sha: cur ? cur.sha : undefined })
-        });
-        if (r.ok) return true;
-        if (r.status !== 409 && r.status !== 422) throw Error('GitHub yazma hatası (' + r.status + ')');
-      }
-      throw Error('GitHub yazma çakışması; birkaç saniye sonra tekrar deneyin');
-    };
-
-    const dir = 'blockchains/smartchain/assets/' + tk;
-    const raw = 'https://raw.githubusercontent.com/' + REPO + '/HEAD/' + dir + '/logo.png';
-    const c1 = await putFile(dir + '/logo.png', png, 'logo: ' + symbol + ' ' + tk);
-    const c2 = await putFile(dir + '/info.json', Buffer.from(JSON.stringify(info, null, 2) + '\n'), 'info: ' + symbol + ' ' + tk);
-
-    // tokenlist.json: Uniswap Token Lists biçimi; tokenlist.js depodaki bu dosyadan hangi tokenlara bakacağını öğrenir
-    let listChanged = false;
-    for (let i = 0; i < 2 && !listChanged; i++) {
-      const cur = await getFile('tokenlist.json');
-      let list = { name: 'Token Güncelleme Makinesi · BNB Smart Chain', tokens: [] };
-      if (cur && cur.content) { try { list = JSON.parse(Buffer.from(cur.content, 'base64').toString('utf8')); } catch (_) {} }
-      if (!Array.isArray(list.tokens)) list.tokens = [];
-      const row = { chainId: 56, address: tk, name, symbol, decimals: Number(dec), logoURI: raw };
-      const k = list.tokens.findIndex((x) => x && String(x.address).toLowerCase() === tk.toLowerCase());
-      if (k >= 0) { if (JSON.stringify(list.tokens[k]) === JSON.stringify(row)) break; list.tokens[k] = row; } else list.tokens.push(row);
-      list.timestamp = new Date().toISOString();
-      const v = list.version || { major: 1, minor: 0, patch: 0 };
-      list.version = { major: v.major || 1, minor: v.minor || 0, patch: (v.patch || 0) + 1 };
-      const buf = Buffer.from(JSON.stringify(list, null, 2) + '\n');
-      const r = await gh('/contents/tokenlist.json', { method: 'PUT', body: JSON.stringify({ message: 'tokenlist: ' + symbol, content: buf.toString('base64'), branch, sha: cur ? cur.sha : undefined }) });
-      if (r.ok) listChanged = true; else if (r.status !== 409 && r.status !== 422) throw Error('tokenlist.json yazılamadı (' + r.status + ')');
-    }
-
-    return J(200, {
-      ok: true, repo: REPO, branch, path: dir, symbol, raw,
-      cdn: 'https://cdn.jsdelivr.net/gh/' + REPO + '@' + branch + '/' + dir + '/logo.png',
-      changed: { logo: c1, info: c2, tokenlist: listChanged }
-    });
-  } catch (err) { return J(400, { error: String(err.message || err) }); }
+    // DEX köprüsü: Uniswap token-list standardında tokenlist.json (PancakeSwap, 1inch vb. liste URL'si olarak ekleyebilir)
+    let list = { name: 'Karakuzular Network Token List', timestamp: '', version: { major: 1, minor: 0, patch: 0 }, keywords: ['bsc'], tokens: [] };
+    const g = await fetch(GH + 'tokenlist.json' + ref, { headers: H() });
+    // Liste okunamazsa dur: aksi hâlde eski tokenlerin üstüne yeni liste yazılır
+    if (g.ok) list = JSON.parse(Buffer.from((await g.json()).content, 'base64').toString());
+    else if (g.status !== 404) throw new Error('tokenlist.json okunamadı ' + g.status);
+    const entry = { chainId: 56, address: token, name, symbol, decimals: Number(dec), logoURI: raw };
+    const i = list.tokens.findIndex(x => x.address.toLowerCase() === token.toLowerCase());
+    if (JSON.stringify(i >= 0 ? list.tokens[i] : null) !== JSON.stringify(entry)) {
+      if (i >= 0) list.tokens[i] = entry; else list.tokens.push(entry);
+      list.version.patch++; list.timestamp = new Date().toISOString();
+      changed.tokenlist = await put('tokenlist.json', b64(JSON.stringify(list, null, 2)), 'tokenlist ' + symbol);
+    } else changed.tokenlist = false;
+    return out(200, { raw, cdn, repo: REPO, changed });
+  } catch (e) { return out(500, { error: String(e && e.message || e).slice(0, 300) }); }
 };
