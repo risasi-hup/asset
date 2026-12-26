@@ -1,0 +1,22 @@
+{
+  "name": "Karakuzular Network Token List",
+  "timestamp": "2026-12-26T06:11:04.245Z",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 1
+  },
+  "keywords": [
+    "bsc"
+  ],
+  "tokens": [
+    {
+      "chainId": 56,
+      "address": "0xf394A750c47DfeEb134C4CbE05AAe13199e88e4e",
+      "name": "RISASIMANI",
+      "symbol": "RSM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/risasi-hup/asset/HEAD/blockchains/smartchain/assets/0xf394A750c47DfeEb134C4CbE05AAe13199e88e4e/logo.png"
+    }
+  ]
+}
